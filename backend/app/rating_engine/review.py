@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .adapters.tata_aig import _TERRITORY_COLS
+from .adapters.tata_aig_tw import tw_territories
 from .classification import TW_PRODUCTS
 from .engine import RATE_CARD_ROOT, rate_policy
 from .models import AnalysisDecision, DecisionStatus, PolicyInput, SourceRef
@@ -21,13 +22,15 @@ from .models import AnalysisDecision, DecisionStatus, PolicyInput, SourceRef
 OPERATOR_SOURCE = "Operator review"
 
 TATA_SEGMENTS = ["Compact", "High End", "MPV SUV", "Mid Size", "Mini", "Quadricycle", "Ultra High End"]
-_TERRITORIES = sorted({name for name in _TERRITORY_COLS})
+# Pvtcar and TW sheets name their territory columns differently; offer both.
+_TERRITORIES = sorted(set(_TERRITORY_COLS) | {name for name in tw_territories(RATE_CARD_ROOT)
+                                             if name.upper() not in _TERRITORY_COLS})
 
 # field -> (kind, label, choices). Choices mirror the rate cards' vocabularies.
 FIELDS: dict[str, tuple[str, str, list[str] | None]] = {
     "vehicle_class": ("choice", "Vehicle class", ["Private car", "Two-wheeler"]),
     "policy_type": ("choice", "Policy type", ["Package", "SAOD", "Standalone TP", *TW_PRODUCTS]),
-    "body_type": ("choice", "Two-wheeler body type", ["Scooter", "Motorcycle"]),
+    "body_type": ("choice", "Two-wheeler body type", ["Scooter", "Motorcycle", "Moped"]),
     "business_type": ("choice", "Business type", ["New", "Renewal", "Rollover"]),
     "fuel": ("choice", "Fuel", ["Petrol", "Diesel", "CNG", "LPG", "Electric", "Hybrid"]),
     "engine_cc": ("int", "Engine capacity (cc)", None),
@@ -48,11 +51,12 @@ FIELDS: dict[str, tuple[str, str, list[str] | None]] = {
 REQUIRED_BY_INSURER: dict[str, list[str]] = {
     # HDFC zone is derived from the state; "zone" stays available under "Show all inputs".
     "hdfc-ergo": ["policy_type", "fuel", "geography", "ncb_state", "od_premium"],
-    "reliance-indusind": ["policy_type", "fuel", "geography", "engine_cc", "od_premium", "tp_premium"],
+    "reliance-indusind": ["vehicle_class", "policy_type", "body_type", "rto_code", "fuel", "geography", "make",
+                          "engine_cc", "od_premium", "tp_premium"],
     "godigit": ["vehicle_class", "policy_type", "business_type", "rto_code", "body_type", "fuel", "engine_cc",
                 "vehicle_age_years", "make", "od_premium", "tp_premium"],
-    "tata-aig": ["policy_type", "business_type", "territory", "fuel", "vehicle_segment", "ncb_state",
-                 "od_premium", "net_premium"],
+    "tata-aig": ["vehicle_class", "policy_type", "business_type", "territory", "body_type", "fuel",
+                 "vehicle_segment", "ncb_state", "od_premium", "tp_premium", "net_premium"],
 }
 
 # Evidence keys the adapters check for each overridable field.

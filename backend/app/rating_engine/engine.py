@@ -1,6 +1,7 @@
 from pathlib import Path
 
-from .adapters import GoDigitAdapter, GoDigitTwoWheelerAdapter, HDFCAdapter, RelianceAdapter, TataAIGAdapter
+from .adapters import (GoDigitAdapter, GoDigitTwoWheelerAdapter, HDFCAdapter, RelianceAdapter,
+                       RelianceTwoWheelerAdapter, TataAIGAdapter, TataAIGTwoWheelerAdapter)
 from .classification import TW_PRODUCTS, classify_business, classify_policy
 from .identification import identify_from_policy
 from .models import (AnalysisDecision, Component, ComponentDecision, DecisionStatus,
@@ -14,10 +15,11 @@ ADAPTERS = {
     "reliance-indusind": RelianceAdapter,
     "tata-aig": TataAIGAdapter,
 }
-# Two-wheeler grids implemented so far. Reliance ("TW SCOOTER GRID") and Tata AIG
-# ("TW") also print two-wheeler sheets; HDFC's card has none.
+# Two-wheeler grids. HDFC ERGO's card is private-car only.
 TW_ADAPTERS = {
     "godigit": GoDigitTwoWheelerAdapter,
+    "reliance-indusind": RelianceTwoWheelerAdapter,
+    "tata-aig": TataAIGTwoWheelerAdapter,
 }
 
 
@@ -48,7 +50,8 @@ def rate_policy(policy: PolicyInput, rate_card_root: str | Path = RATE_CARD_ROOT
                                 trace=["Policy classification failed; no grid was selected."], issues=product_issues)
 
     if product in TW_PRODUCTS and insurer not in TW_ADAPTERS:
-        issue = f"No two-wheeler grid is implemented for {insurer}; only Go Digit two-wheelers are rated."
+        issue = (f"No two-wheeler grid exists for {insurer}: its rate card covers private cars only. "
+                 "Two-wheelers are rated for Go Digit, Reliance and Tata AIG.")
         od = ComponentDecision(Component.OD, DecisionStatus.UNSUPPORTED, True, issues=[issue])
         tp = ComponentDecision(Component.TP, DecisionStatus.UNSUPPORTED, True, issues=[issue])
         return AnalysisDecision(DecisionStatus.UNSUPPORTED, insurer, None, od, tp,

@@ -49,6 +49,8 @@ def segment_candidates(policy: PolicyInput) -> tuple[list[str], list[str]]:
     """Grid segments for the vehicle, most specific first, or the issues blocking that."""
     body = (policy.body_type or "").casefold()
     fuel = (policy.fuel or "").casefold()
+    if body == "moped":
+        return [], ["The Go Digit two-wheeler grid has no moped segment (only SC/EV and motorcycles)."]
     if fuel in {"electric", "ev"} or body == "scooter":
         return ["SC/EV"], []
     if body != "motorcycle":

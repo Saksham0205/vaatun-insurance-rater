@@ -1,6 +1,6 @@
 # Vaatun Insurance Rater
 
-Upload a private-car (or Go Digit two-wheeler) motor insurance policy PDF and get back the **OD and TP commission** that the insurer's
+Upload a private-car or two-wheeler motor insurance policy PDF and get back the **OD and TP commission** that the insurer's
 rate card pays on it. Every number comes with its evidence: the policy page and text it was read from, and
 the rate-card sheet/cell or table/row it was looked up in.
 
@@ -18,8 +18,18 @@ the insurers' own grids.
 
 **Supported insurers:** HDFC ERGO · Reliance General · Go Digit · Tata AIG (private car: Package, SAOD, SATP)
 
-**Two-wheelers:** Go Digit 1+1 and SATP (sheet `TW 1+1 & SATP`, cluster from `2W RTO's`). The 1+1 grid gives one
-rate for the whole policy; it is applied to the OD and TP premium and shown as an assumption on the result.
+**Two-wheelers** (HDFC ERGO's card is private-car only):
+
+- **Go Digit**: 1+1 and SATP (sheet `TW 1+1 & SATP`, cluster from `2W RTO's`). The 1+1 grid gives one rate for
+  the whole policy; it is applied to the OD and TP premium and shown as an assumption on the result. The 1+5,
+  5+5 and SAOD sheets are not implemented yet.
+- **Reliance**: sheet `TW SCOOTER GRID`, rows by state (RTO state from `RTO List`; Mumbai/Pune separate), for
+  1+1, 1+5, 5+5, SAOD and SATP. The sheet's terms are applied: EV flat 25%, Yamaha/Honda −2.5 points and flat
+  20% in Kolhapur, Mysore, Mangalore and West Bengal outside Kolkata (fresh business only); motorcycles are
+  excluded except SAOD. When two terms apply at once the result is left ambiguous.
+- **Tata AIG**: sheet `TW`, by segment (motorcycle / scooter / moped), business type (brand new / renewal /
+  rollover), cover and territory column. The territory is chosen in review, since the workbook has no RTO map.
+  The rate applies to the whole premium (General Guidelines item 5).
 
 ---
 
