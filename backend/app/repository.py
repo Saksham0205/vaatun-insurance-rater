@@ -10,7 +10,7 @@ from supabase import Client, create_client
 
 from .config import settings
 
-PIPELINE_VERSION = "local-rules-pipeline-v3"
+PIPELINE_VERSION = "local-rules-pipeline-v4"
 MAX_PDF_BYTES = 25 * 1024 * 1024
 FACT_FIELDS = (
     "insurer", "previous_insurer", "policy_type", "fuel", "engine_cc", "manufacture_year",

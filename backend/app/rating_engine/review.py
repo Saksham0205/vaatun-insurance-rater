@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .adapters.tata_aig import _TERRITORY_COLS
+from .classification import TW_PRODUCTS
 from .engine import RATE_CARD_ROOT, rate_policy
 from .models import AnalysisDecision, DecisionStatus, PolicyInput, SourceRef
 
@@ -24,7 +25,9 @@ _TERRITORIES = sorted({name for name in _TERRITORY_COLS})
 
 # field -> (kind, label, choices). Choices mirror the rate cards' vocabularies.
 FIELDS: dict[str, tuple[str, str, list[str] | None]] = {
-    "policy_type": ("choice", "Policy type", ["Package", "SAOD", "Standalone TP"]),
+    "vehicle_class": ("choice", "Vehicle class", ["Private car", "Two-wheeler"]),
+    "policy_type": ("choice", "Policy type", ["Package", "SAOD", "Standalone TP", *TW_PRODUCTS]),
+    "body_type": ("choice", "Two-wheeler body type", ["Scooter", "Motorcycle"]),
     "business_type": ("choice", "Business type", ["New", "Renewal", "Rollover"]),
     "fuel": ("choice", "Fuel", ["Petrol", "Diesel", "CNG", "LPG", "Electric", "Hybrid"]),
     "engine_cc": ("int", "Engine capacity (cc)", None),
@@ -46,8 +49,8 @@ REQUIRED_BY_INSURER: dict[str, list[str]] = {
     # HDFC zone is derived from the state; "zone" stays available under "Show all inputs".
     "hdfc-ergo": ["policy_type", "fuel", "geography", "ncb_state", "od_premium"],
     "reliance-indusind": ["policy_type", "fuel", "geography", "engine_cc", "od_premium", "tp_premium"],
-    "godigit": ["policy_type", "business_type", "rto_code", "fuel", "engine_cc", "vehicle_age_years", "make",
-                "od_premium", "tp_premium"],
+    "godigit": ["vehicle_class", "policy_type", "business_type", "rto_code", "body_type", "fuel", "engine_cc",
+                "vehicle_age_years", "make", "od_premium", "tp_premium"],
     "tata-aig": ["policy_type", "business_type", "territory", "fuel", "vehicle_segment", "ncb_state",
                  "od_premium", "net_premium"],
 }

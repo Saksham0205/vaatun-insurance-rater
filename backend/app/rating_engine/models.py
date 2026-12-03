@@ -103,6 +103,13 @@ class PolicyInput:
     business_type: str | None = None
     policy_type: str | None = None
     cover: str | None = None
+    # "Private car" or "Two-wheeler"; decides which grid family applies.
+    vehicle_class: str | None = None
+    # e.g. "Scooter" or "Motorcycle"; selects the two-wheeler segment.
+    body_type: str | None = None
+    # Whole years of OD / TP cover from the schedule's period table (1+1, 1+5, 5+5 ...).
+    od_tenure_years: int | None = None
+    tp_tenure_years: int | None = None
     fuel: str | None = None
     engine_cc: int | None = None
     vehicle_age_years: int | None = None

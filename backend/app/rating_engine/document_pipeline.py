@@ -33,6 +33,11 @@ class StructuredPolicyFacts:
     business_type: ExtractedFact | None = None
     policy_type: ExtractedFact | None = None
     policy_start_date: ExtractedFact | None = None
+    # (start, end) ISO dates of each cover, read from the schedule's period table.
+    od_period: ExtractedFact | None = None
+    tp_period: ExtractedFact | None = None
+    vehicle_class: ExtractedFact | None = None
+    body_type: ExtractedFact | None = None
     fuel: ExtractedFact | None = None
     engine_cc: ExtractedFact | None = None
     manufacture_year: ExtractedFact | None = None
@@ -264,8 +269,18 @@ def extract_structured_facts(parsed: dict[str, Any]) -> StructuredPolicyFacts:
     # Product is selected only from explicit policy-title/product/schedule language.
     # Generic third-party/liability coverage clauses are not product selectors.
     product_hits = []
+    two_wheeler_title = re.compile(
+        r"two[\s-]*wheeler\s*(?:package\s*|liability\s*only\s*|comprehensive\s*)?(?:insurance|policy)", re.I)
     for page in parsed["pages"]:
         page_text = page.get("text", "")
+        tw = two_wheeler_title.search(page_text)
+        if tw:
+            # A two-wheeler title decides the vehicle class; the cover (1+1, SATP,
+            # SAOD, ...) is read from the period table during classification.
+            value = "Two-Wheeler Liability Only" if re.search(r"liability\s*only", tw.group(0), re.I) else "Two-Wheeler"
+            product_hits.append(_fact(parsed, page["page_number"], tw.group(0),
+                                      0.80 if page.get("ocr_used") else 1.0, value))
+            continue
         satp = re.search(r"(?:digit\s*)?private\s*car\s*liability\s*only\s*policy|standalone\s*tp\s*policy|auto\s*secure\s*[-–]?\s*liability\s*only\s*policy", page_text, re.I)
         package = re.search(r"(?:private\s*car\s*)?(?:package|comprehensive(?:\s*package)?)\s*(?:motor\s*)?policy", page_text, re.I)
         if satp:
@@ -377,7 +392,19 @@ def extract_structured_facts(parsed: dict[str, Any]) -> StructuredPolicyFacts:
         if hit:
             p, t, c, v = hit
             out.engine_cc = _fact(parsed, p, t, c, v) if c >= CONFIDENCE_FLOOR else None
-    if out.manufacture_year is None:
+    # "Year of Regn/Year of Mfg. 2018/--" carries two values in one field: the
+    # first is the registration year, the second the manufacture year ("--" =
+    # not printed). Reading it as one manufacture year would be wrong.
+    combined_years = _page_match(parsed, [
+        r"Year\s*of\s*Regn\.?\s*/\s*Year\s*of\s*Mfg\.?\s*[:\-]?\s*((?:19|20)\d\d|--|-|NA)\s*/\s*((?:19|20)\d\d|--|-|NA)"],
+        lambda m: (m.group(1), m.group(2)))
+    if combined_years:
+        p, t, c, (regn, mfg) = combined_years
+        if regn.isdigit() and out.registration_year is None:
+            out.registration_year = _fact(parsed, p, t, c, int(regn), "Year of Regn")
+        if mfg.isdigit() and out.manufacture_year is None:
+            out.manufacture_year = _fact(parsed, p, t, c, int(mfg), "Year of Mfg.")
+    if out.manufacture_year is None and not combined_years:
         hit = _page_match(parsed, [r"(?:YEAR\s+OF\s+MFG\.?|MFG\.?\s*(?:MONTH\s*&\s*)?YEAR)\s*[:\-]?\s*(?:[A-Z]{3}[- ]*)?(20\d{2}|19\d{2})"], lambda m: int(m.group(1)))
         if hit:
             p, t, c, v = hit
@@ -558,6 +585,52 @@ def _derive_registration_state(parsed: dict[str, Any], facts: StructuredPolicyFa
                             state, "Registration state (from registration number)")
 
 
+TWO_WHEELER = "Two-wheeler"
+PRIVATE_CAR = "Private car"
+
+
+def _derive_vehicle_class(parsed: dict[str, Any], facts: StructuredPolicyFacts) -> None:
+    """Vehicle class from the policy title and the printed body type.
+
+    The class decides which grid family applies (car vs two-wheeler), so it is
+    set only from explicit evidence; title and body type that disagree are kept
+    as a conflict for the reviewer instead of one being preferred.
+    """
+    if facts.vehicle_class is not None or "vehicle_class" in facts.conflicts:
+        return
+    candidates = []
+    title = facts.policy_type
+    if title is not None:
+        is_tw = str(title.value).startswith("Two-Wheeler")
+        candidates.append(_fact(parsed, title.page, title.text, title.confidence,
+                                TWO_WHEELER if is_tw else PRIVATE_CAR, "Vehicle class (policy title)"))
+    body = facts.body_type
+    if body is not None:
+        value = PRIVATE_CAR if body.value == "Car" else TWO_WHEELER
+        candidates.append(_fact(parsed, body.page, body.text, body.confidence, value, "Vehicle class (body type)"))
+    values = {fact.value for fact in candidates}
+    if len(values) == 1:
+        facts.vehicle_class = candidates[0]
+    elif len(values) > 1:
+        facts.conflicts["vehicle_class"] = candidates
+        facts.missing_or_uncertain.append("vehicle_class has conflicting values: " +
+                                          ", ".join(str(f.value) for f in candidates))
+
+
+def _tenure_years(period: Any) -> int | None:
+    """Whole years covered by an ISO (start, end) pair, e.g. 1 for 04-Nov-2026..03-Nov-2027."""
+    from datetime import date
+
+    try:
+        start, end = (date.fromisoformat(str(value)) for value in period)
+    except (TypeError, ValueError):
+        return None
+    days = (end - start).days + 1
+    years = round(days / 365.25)
+    # Only an (almost) exact whole-year cover is a tenure; a short-period policy is not guessed.
+    return years if years >= 1 and abs(days - years * 365.25) <= 3 else None
+
+
 def normalize_policy_input(facts: StructuredPolicyFacts) -> PolicyInput:
     def val(name):
         fact = getattr(facts, name)
@@ -565,7 +638,9 @@ def normalize_policy_input(facts: StructuredPolicyFacts) -> PolicyInput:
 
     # Vehicle age is measured at the start of the current policy period. A
     # registration year stands in only when no plausible manufacture year exists.
-    start_year = _year(val("policy_start_date"))
+    od_period, tp_period = val("od_period"), val("tp_period")
+    start_date = val("policy_start_date") or (od_period or tp_period or (None,))[0]
+    start_year = _year(start_date)
     built_year = _year(val("manufacture_year"))
     age_source = "manufacture_year"
     if built_year is None or (start_year is not None and built_year > start_year):
@@ -576,10 +651,17 @@ def normalize_policy_input(facts: StructuredPolicyFacts) -> PolicyInput:
 
     refs: dict[str, list[SourceRef]] = {}
     if vehicle_age is not None:
-        refs["vehicle_age_years"] = [facts.policy_start_date.source, getattr(facts, age_source).source]
+        start_fact = facts.policy_start_date or facts.od_period or facts.tp_period
+        refs["vehicle_age_years"] = [start_fact.source, getattr(facts, age_source).source]
+    od_tenure = _tenure_years(od_period) if od_period else None
+    tp_tenure = _tenure_years(tp_period) if tp_period else None
+    if od_period:
+        refs["od_tenure_years"] = [facts.od_period.source]
+    if tp_period:
+        refs["tp_tenure_years"] = [facts.tp_period.source]
     if rto_code:
         refs["rto_code"] = [facts.registration_number.source]
-    for name in ("insurer", "previous_insurer", "business_type", "policy_type", "fuel", "engine_cc", "rto", "state", "make", "model", "od_premium", "tp_premium", "net_premium", "basic_od_premium", "basic_tp_premium", "ncb_discount_amount", "total_addon_premium", "add_ons", "total_package_premium", "integrated_tax", "total_premium", "ncb_percent", "ncb_state"):
+    for name in ("insurer", "previous_insurer", "business_type", "policy_type", "vehicle_class", "body_type", "fuel", "engine_cc", "rto", "state", "make", "model", "od_premium", "tp_premium", "net_premium", "basic_od_premium", "basic_tp_premium", "ncb_discount_amount", "total_addon_premium", "add_ons", "total_package_premium", "integrated_tax", "total_premium", "ncb_percent", "ncb_state"):
         fact = getattr(facts, name)
         if fact:
             refs[name] = [fact.source]
@@ -588,6 +670,9 @@ def normalize_policy_input(facts: StructuredPolicyFacts) -> PolicyInput:
     return PolicyInput(
         insurer=val("insurer"), previous_insurer=val("previous_insurer"), business_type=val("business_type"),
         policy_type=val("policy_type"), cover=val("policy_type"), fuel=val("fuel"),
+        vehicle_class=val("vehicle_class"), body_type=val("body_type"),
+        policy_start_date=start_date, policy_end_date=(od_period or tp_period or (None, None))[1],
+        od_tenure_years=od_tenure, tp_tenure_years=tp_tenure,
         engine_cc=val("engine_cc"), vehicle_age_years=vehicle_age,
         make=(val("make") or val("make_model")), model=val("model"),
         rto=val("rto"), rto_code=rto_code, geography=val("state"),
@@ -614,6 +699,7 @@ def document_to_decision(path: str | Path, *, rate_card_root: str | Path | None 
     apply_insurer_rules(parsed, facts)
     _fallback_registration_number(parsed, facts)
     _derive_registration_state(parsed, facts)
+    _derive_vehicle_class(parsed, facts)
     if parsed.get("ocr_pages_limited"):
         facts.missing_or_uncertain.append(
             "Some scanned pages were beyond the OCR page limit (LOCAL_OCR_MAX_PAGES).")
@@ -639,7 +725,8 @@ def result_dict(result: DocumentDecision) -> dict[str, Any]:
                      "page_count": result.page_count, "ocr_pages": result.ocr_pages,
                      "ocr_pages_limited": result.ocr_pages_limited},
         "facts": {name: fact_dict(getattr(result.facts, name)) for name in (
-            "insurer", "previous_insurer", "business_type", "policy_type", "fuel", "engine_cc", "manufacture_year",
+            "insurer", "previous_insurer", "business_type", "policy_type", "vehicle_class", "body_type",
+            "od_period", "tp_period", "fuel", "engine_cc", "manufacture_year",
             "rto", "state", "registration_number", "make_model", "policy_start_date", "registration_year",
             "od_premium", "tp_premium", "net_premium", "add_ons", "ncb_percent", "ncb_eligibility", "ncb_state")},
         "conflicts": {k: [fact_dict(f) for f in values] for k, values in result.facts.conflicts.items()},

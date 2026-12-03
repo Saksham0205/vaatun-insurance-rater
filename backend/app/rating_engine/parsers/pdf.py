@@ -97,6 +97,24 @@ def _ocr_page(page: Any, digest: str, page_number: int) -> list[dict[str, Any]] 
     return lines
 
 
+def _text_lines(page: Any) -> list[dict[str, Any]]:
+    """Text-layer lines with their position, in the same shape as OCR lines.
+
+    Schedules are label/value grids: a value is found on the label's row, to its
+    right. Plain ``get_text("text")`` loses those positions, so layout rules could
+    not pair "Total OD Premium" with the amount printed beside it.
+    """
+    lines: list[dict[str, Any]] = []
+    for block in page.get_text("dict").get("blocks", []):
+        for line in block.get("lines", []):
+            text = "".join(span.get("text", "") for span in line.get("spans", [])).strip()
+            if text:
+                x0, y0 = line["bbox"][0], line["bbox"][1]
+                lines.append({"text": text, "x": round(x0, 2), "y": round(y0, 2), "confidence": 1.0})
+    lines.sort(key=lambda item: (item["y"], item["x"]))
+    return lines
+
+
 def parse_pdf(path: str | Path,
               page_numbers: set[int] | None = None,
               ocr: bool | None = None,
@@ -134,6 +152,7 @@ def _parse_pdf(file: Path, page_numbers: set[int] | None, ocr: bool,
             has_text_layer = bool(page_text.strip())
             image_only = not has_text_layer and bool(page.get_images())
             ocr_lines: list[dict[str, Any]] = []
+            text_lines = _text_lines(page) if has_text_layer else []
             ocr_used = False
             if image_only and ocr and ocr_count < max_ocr_pages:
                 lines = _ocr_page(page, digest, page_number)
@@ -164,6 +183,7 @@ def _parse_pdf(file: Path, page_numbers: set[int] | None, ocr: bool,
                 "image_only": image_only,
                 "ocr_used": ocr_used,
                 "ocr_lines": ocr_lines,
+                "text_lines": text_lines,
             })
     return {
         "document_name": file.name,

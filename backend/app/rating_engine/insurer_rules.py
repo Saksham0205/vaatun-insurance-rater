@@ -27,7 +27,11 @@ MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", 
 KNOWN_MAKES = ("MARUTI SUZUKI", "MARUTI", "HYUNDAI", "TATA", "MAHINDRA", "HONDA", "TOYOTA", "KIA", "RENAULT",
                "NISSAN", "FORD", "VOLKSWAGEN", "SKODA", "MG", "JEEP", "BMW", "MERCEDES BENZ", "MERCEDES-BENZ",
                "AUDI", "VOLVO", "CHEVROLET", "FIAT", "DATSUN", "CITROEN", "BYD", "ISUZU", "LEXUS", "JAGUAR",
-               "LAND ROVER", "PORSCHE", "MINI")
+               "LAND ROVER", "PORSCHE", "MINI",
+               # Two-wheeler makes (Go Digit's two-wheeler grid segments by make).
+               "HERO MOTOCORP", "HERO", "BAJAJ", "TVS", "ROYAL ENFIELD", "YAMAHA", "SUZUKI", "KTM", "JAWA",
+               "YEZDI", "ATHER", "OLA ELECTRIC", "KAWASAKI", "HARLEY DAVIDSON", "TRIUMPH", "PIAGGIO",
+               "VESPA", "APRILIA", "BENELLI")
 
 
 INSURER_NAMES = {"godigit": "Go Digit General Insurance Ltd.", "hdfc-ergo": "HDFC ERGO General Insurance Co. Ltd.",
@@ -49,7 +53,9 @@ class Hit:
 def _lines(page: dict[str, Any]) -> list[dict[str, Any]]:
     if page.get("ocr_lines"):
         return page["ocr_lines"]
-    # Text-layer page: synthesize positions so the same rules apply row by row.
+    if page.get("text_lines"):
+        return page["text_lines"]  # text-layer page with real line positions
+    # Parsed pages without positions: synthesize them so the rules still apply row by row.
     return [{"text": t, "x": 0.0, "y": float(i * 10), "confidence": 0.99}
             for i, t in enumerate((page.get("text") or "").splitlines()) if t.strip()]
 
@@ -116,7 +122,8 @@ def p_money(text: str) -> Decimal | None:
 
 def p_cc(text: str) -> int | None:
     match = re.search(r"\b([0-9]{3,4})\s*(?:cc)?\b", text, re.I)
-    if match and 600 <= int(match.group(1)) <= 7000:
+    # Two-wheelers start at ~50 cc; the value is only read beside a capacity label.
+    if match and 50 <= int(match.group(1)) <= 7000:
         return int(match.group(1))
     return None
 
@@ -184,6 +191,18 @@ def p_model(text: str) -> str | None:
     return re.sub(r"\s*/\s*$", "", cleaned)
 
 
+BODY_TYPES = {"scooter": "Scooter", "scooty": "Scooter", "moped": "Scooter", "motorcycle": "Motorcycle",
+              "motor cycle": "Motorcycle", "bike": "Motorcycle", "saloon": "Car", "sedan": "Car",
+              "hatchback": "Car", "suv": "Car", "muv": "Car", "mpv": "Car"}
+
+
+def p_body_type(text: str) -> str | None:
+    cleaned = text.casefold().strip(" :-")
+    if not cleaned or len(cleaned.split()) > 3:
+        return None
+    return next((value for key, value in BODY_TYPES.items() if key in cleaned), None)
+
+
 def p_make_model(text: str):
     make, model = _split_make(text)
     return (make, model) if make else None
@@ -194,7 +213,8 @@ def p_make_model(text: str):
 FIELD_RULES: list[tuple[str, str, Callable[[str], Any], dict[str, Any]]] = [
     # (fact name, label regex, parser, options)
     ("od_premium", r"net\s*own\s*damage\s*premium|total\s*own\s*damage\s*premium|total\s*od\s*premium", p_money, {}),
-    ("tp_premium", r"net\s*liability\s*premium|total\s*liability\s*premium|net\s*tp\s*premium|total\s*tp\s*premium", p_money, {}),
+    ("tp_premium", r"net\s*liability\s*premium|total\s*liability\s*premium|net\s*tp\s*premium|total\s*tp\s*premium|"
+                   r"total\s*act\s*premium", p_money, {}),
     ("net_premium", r"^net\s*premium|total\s*package\s*premium|total\s*premium\s*\(?excl|premium\s*before\s*(?:gst|tax)",
      p_money, {"below": True}),
     ("engine_cc", r"cubic\s*capacity|cc\s*/\s*(?:hp|kw)|engine\s*capacity|^cc\b", p_cc, {}),
@@ -202,11 +222,15 @@ FIELD_RULES: list[tuple[str, str, Callable[[str], Any], dict[str, Any]]] = [
     ("registration_year", r"year\s*of\s*regn|date\s*of\s*registration|registration\s*date", p_year, {}),
     ("fuel", r"fuel\s*type|^fuel\b", p_fuel, {}),
     ("registration_number", r"registration\s*no|regn\.?\s*no|registration\s*number|vehicle\s*no", p_registration, {}),
+    ("body_type", r"^body\s*type", p_body_type, {"below": False}),
     ("ncb_percent", r"no\s*claim\s*bonus|for\s*ncb|ncb\s*%|ncb\s*\(", p_percent, {"inline": True}),
 ]
 
 MAKE_MODEL_LABELS = r"make\s*/\s*model|^make\b|vehicle\s*make"
-MODEL_LABELS = r"model\s*/\s*vehicle\s*variant(?:\s*\(sub-?type\))?|^vehicle\s*model|^model\b"
+# "Model/Vehicle" can be the first line of a label wrapped over three lines
+# ("Model/Vehicle" / "Variant (Sub-" / "Type)"). The value then sits a little
+# lower than the first label line, so the model rule allows a taller row.
+MODEL_LABELS = r"model\s*/\s*vehicle(?:\s*variant)?(?:\s*\(sub-?type\))?|^vehicle\s*model|^model\b"
 PREVIOUS_INSURER = re.compile(r"(?:previous\s*insurer\s*[:\-]?\s*|\d{4}\s*of\s*)([A-Z][A-Z&.\s]*?(?:INSURANCE|ASSURANCE)[A-Z.\s]*)",
                               re.I)
 START_LABELS = r"\bfrom\b|valid\s*from|period\s*of\s*(?:insurance|policy)|policy\s*start"
@@ -221,16 +245,54 @@ def extract(parsed: dict[str, Any]) -> dict[str, Hit]:
     make_hit = find(parsed, MAKE_MODEL_LABELS, p_make_model, label_name="make/model")
     if make_hit:
         hits["make_model"] = make_hit
-    model_hit = find(parsed, MODEL_LABELS, p_model, label_name="model", below=False)
+    model_hit = find(parsed, MODEL_LABELS, p_model, label_name="model", below=False, max_dy=10.0)
     if model_hit:
         hits["model"] = model_hit
     start = find(parsed, START_LABELS, p_date, label_name="policy start", max_dx=260, max_dy=8,
                  below_dy=32, below_dx=60)
     if start:
         hits["policy_start_date"] = start
+    hits.update(cover_periods(parsed))
     previous = _previous_insurer(parsed)
     if previous:
         hits["previous_insurer"] = previous
+    return hits
+
+
+COVER_HEADERS = {
+    "od_period": r"own\s*damage\s*cover|^od\s*cover",
+    "tp_period": r"third\s*party\s*(?:liability\s*)?cover|^tp\s*cover",
+}
+
+
+def cover_periods(parsed) -> dict[str, Hit]:
+    """Start and end date of the OD and TP cover, read from a period table.
+
+    Schedules print one column per cover ("Own Damage Cover", "Third Party
+    Liability Cover", "PA Owner Driver") with the From date above the To date.
+    Only dates in the header's own column, just below it, are taken, so the PA
+    column or the policy issue date are never read as a cover period.
+    """
+    hits: dict[str, Hit] = {}
+    for page in parsed["pages"]:
+        lines = _lines(page)
+        if not page.get("ocr_lines") and not page.get("text_lines"):
+            continue  # synthetic positions cannot place a date under a column header
+        for name, pattern in COVER_HEADERS.items():
+            if name in hits:
+                continue
+            regex = re.compile(pattern, re.I)
+            for header in lines:
+                if not regex.search(header["text"]):
+                    continue
+                dates = sorted(((line["y"], p_date(line["text"]), line["text"]) for line in lines
+                                if 0 < line["y"] - header["y"] <= 45 and -15 <= line["x"] - header["x"] <= 60
+                                and p_date(line["text"])), key=lambda item: item[0])
+                if len(dates) == 2 and dates[0][1] < dates[1][1]:
+                    (_, start, start_text), (_, end, end_text) = dates
+                    hits[name] = Hit((start, end), page["page_number"],
+                                     f"{header['text']}: {start_text} to {end_text}", 0.95, header["text"])
+                    break
     return hits
 
 
@@ -267,6 +329,10 @@ def apply_insurer_rules(parsed: dict[str, Any], facts) -> None:
             if make and (facts.make_model is None or "make_model" in facts.conflicts):
                 combined = f"{make} {model or ''}".strip()
                 facts.make_model = _fact(parsed, hit.page, hit.text, hit.confidence, combined, "Make / Model")
+            continue
+        if name in ("od_period", "tp_period"):
+            if getattr(facts, name) is None:
+                setattr(facts, name, _fact(parsed, hit.page, hit.text, hit.confidence, hit.value, hit.label))
             continue
         if name == "model":
             if facts.model is None or "model" in facts.conflicts:

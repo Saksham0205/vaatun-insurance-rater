@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from .adapters import GoDigitAdapter, HDFCAdapter, RelianceAdapter, TataAIGAdapter
-from .classification import classify_business, classify_policy
+from .adapters import GoDigitAdapter, GoDigitTwoWheelerAdapter, HDFCAdapter, RelianceAdapter, TataAIGAdapter
+from .classification import TW_PRODUCTS, classify_business, classify_policy
 from .identification import identify_from_policy
 from .models import (AnalysisDecision, Component, ComponentDecision, DecisionStatus,
                      PolicyInput)
@@ -13,6 +13,11 @@ ADAPTERS = {
     "hdfc-ergo": HDFCAdapter,
     "reliance-indusind": RelianceAdapter,
     "tata-aig": TataAIGAdapter,
+}
+# Two-wheeler grids implemented so far. Reliance ("TW SCOOTER GRID") and Tata AIG
+# ("TW") also print two-wheeler sheets; HDFC's card has none.
+TW_ADAPTERS = {
+    "godigit": GoDigitTwoWheelerAdapter,
 }
 
 
@@ -42,6 +47,13 @@ def rate_policy(policy: PolicyInput, rate_card_root: str | Path = RATE_CARD_ROOT
         return AnalysisDecision(status, insurer, None, od, tp,
                                 trace=["Policy classification failed; no grid was selected."], issues=product_issues)
 
+    if product in TW_PRODUCTS and insurer not in TW_ADAPTERS:
+        issue = f"No two-wheeler grid is implemented for {insurer}; only Go Digit two-wheelers are rated."
+        od = ComponentDecision(Component.OD, DecisionStatus.UNSUPPORTED, True, issues=[issue])
+        tp = ComponentDecision(Component.TP, DecisionStatus.UNSUPPORTED, True, issues=[issue])
+        return AnalysisDecision(DecisionStatus.UNSUPPORTED, insurer, None, od, tp,
+                                trace=[f"Policy classified as {product}; no grid was selected."], issues=[issue])
+
     operator_business_type = any(ref.source_file == "Operator review"
                                  for ref in policy.source_evidence.get("business_type", []))
     if operator_business_type and policy.business_type:
@@ -50,7 +62,7 @@ def rate_policy(policy: PolicyInput, rate_card_root: str | Path = RATE_CARD_ROOT
         business_type, business_issues = classify_business(
             policy.insurer, policy.previous_insurer, policy.business_type)
     policy.business_type = business_type
-    adapter = ADAPTERS[insurer](rate_card_root)
+    adapter = (TW_ADAPTERS if product in TW_PRODUCTS else ADAPTERS)[insurer](rate_card_root)
     od, tp = adapter.rate(policy, product)
     trace = [f"Insurer identified deterministically as {insurer}.",
              f"Policy classified as {product}.",

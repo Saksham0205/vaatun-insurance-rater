@@ -1,6 +1,6 @@
 # Vaatun Insurance Rater
 
-Upload a private-car motor insurance policy PDF and get back the **OD and TP commission** that the insurer's
+Upload a private-car (or Go Digit two-wheeler) motor insurance policy PDF and get back the **OD and TP commission** that the insurer's
 rate card pays on it. Every number comes with its evidence: the policy page and text it was read from, and
 the rate-card sheet/cell or table/row it was looked up in.
 
@@ -17,6 +17,9 @@ the insurers' own grids.
 > about a minute while it wakes up.
 
 **Supported insurers:** HDFC ERGO · Reliance General · Go Digit · Tata AIG (private car: Package, SAOD, SATP)
+
+**Two-wheelers:** Go Digit 1+1 and SATP (sheet `TW 1+1 & SATP`, cluster from `2W RTO's`). The 1+1 grid gives one
+rate for the whole policy; it is applied to the OD and TP premium and shown as an assumption on the result.
 
 ---
 
