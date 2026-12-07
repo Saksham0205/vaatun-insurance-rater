@@ -17,8 +17,8 @@ HDFC_FILENAME = "Pvt Car New Grid Eff 1st Feb'25 (HDFC ergo) 1.pdf"
 SLAB_ROWS = {"<10k": 5, ">10-50k": 6, ">50k-1L": 7, ">1L-2L": 8, ">2L": 9}
 
 # Direct transcription of the PDF's geography tables (page 1, table 3; page
-# 2, table 1).  A state with city/rest-of-state exceptions is deliberately not
-# listed here: its city must be supplied exactly rather than guessed from RTO.
+# 2, table 1).  A state with city/rest-of-state exceptions is not listed here:
+# HDFC_SPLIT_STATES decides it from the RTO city printed on the policy.
 HDFC_STATE_ZONES = {
     "andhra pradesh": ("Zone 1", 1), "arunachal pradesh": ("Zone 1", 1),
     "bihar": ("Zone 1", 1), "chhattisgarh": ("Zone 2", 1),
@@ -34,6 +34,17 @@ HDFC_STATE_ZONES = {
     "j&k": ("Zone 2", 2), "jammu and kashmir": ("Zone 2", 2),
     "ncr": ("Zone 2", 2), "chandigarh": ("Zone 2", 2),
     "delhi": ("Zone 1", 2), "maharashtra": ("Zone 1", 1),
+    "west bengal": ("Zone 1", 1), "orissa": ("Zone 1", 1),
+    # Listed as "ANDAMANS" (Zone-1) in the Tamil Nadu row.
+    "andaman and nicobar islands": ("Zone 1", 1), "andamans": ("Zone 1", 1),
+    "dadra and nagar haveli": ("Zone 1", 1),
+}
+# States the table splits by city: (Zone-1 cities, Zone-2 cities, zone for the rest of the state).
+HDFC_SPLIT_STATES = {
+    "karnataka": ({"bangalore", "bengaluru"}, set(), "Zone 2"),     # BANGALORE | Rest of Karnataka
+    "gujarat": ({"ahmedabad", "vadodara"}, set(), "Zone 2"),       # AHMEDABAD, VADODARA | Rest of Gujarat
+    "tamil nadu": (set(), set(), "Zone 2"),                         # ANDAMANS | Rest of Tamil Nadu
+    "assam": ({"kamrup"}, {"nagaon"}, "Zone 1"),                    # Rest of Assam, KAMRUP | Nagaon
 }
 HDFC_CITY_ZONES = {
     "kamrup": ("Zone 1", 1), "nagaon": ("Zone 2", 1),
@@ -203,6 +214,18 @@ class HDFCAdapter:
                 table=3 if page == 1 else 1, role="HDFC_zone_mapping")], None
         if match:
             return None, [], "HDFC geography was supplied without policy-page evidence."
+        split = HDFC_SPLIT_STATES.get(geography)
+        if split:
+            # The zone depends on the city, which the policy prints as its RTO.
+            zone1, zone2, rest = split
+            rto_evidence = policy.source_evidence.get("rto", [])
+            words = set(re.findall(r"[a-z]+", (policy.rto or "").casefold()))
+            if not words or not rto_evidence or not state_evidence:
+                return None, [], (f"HDFC splits {policy.geography} into zones by city; the RTO city is needed "
+                                  "(enter it under State / city, or choose the HDFC zone).")
+            zone = "Zone 1" if words & zone1 else "Zone 2" if words & zone2 else rest
+            return zone, [*state_evidence, *rto_evidence,
+                          SourceRef(HDFC_FILENAME, card_hash, page=1, table=3, role="HDFC_zone_mapping")], None
         return None, [], (
             "HDFC zone cannot be resolved: provide an explicit PDF-backed zone or an exact state/city covered by the HDFC geography table. "
             "RTO codes are not converted to a state because the source PDF does not provide an RTO mapping."

@@ -4,7 +4,7 @@ from .adapters import (GoDigitAdapter, GoDigitTwoWheelerAdapter, HDFCAdapter, Re
                        RelianceTwoWheelerAdapter, TataAIGAdapter, TataAIGTwoWheelerAdapter)
 from .classification import TW_PRODUCTS, classify_business, classify_policy
 from .identification import identify_from_policy
-from .models import (AnalysisDecision, Component, ComponentDecision, DecisionStatus,
+from .models import (AnalysisDecision, Component, ComponentDecision, DecisionStatus, plain_decimal,
                      PolicyInput)
 
 
@@ -43,7 +43,11 @@ def rate_policy(policy: PolicyInput, rate_card_root: str | Path = RATE_CARD_ROOT
 
     product, product_issues = classify_policy(policy)
     if not product:
-        status = DecisionStatus.AMBIGUOUS if any("missing" in issue.casefold() for issue in product_issues) else DecisionStatus.UNSUPPORTED
+        # Missing or contradictory inputs are for the reviewer to settle (ambiguous);
+        # anything else is outside the supplied rate cards (unsupported).
+        fixable = ("missing", "check the vehicle class")
+        status = (DecisionStatus.AMBIGUOUS if any(word in issue.casefold() for issue in product_issues
+                                                  for word in fixable) else DecisionStatus.UNSUPPORTED)
         od = ComponentDecision(Component.OD, status, True, issues=product_issues)
         tp = ComponentDecision(Component.TP, status, True, issues=product_issues)
         return AnalysisDecision(status, insurer, None, od, tp,
@@ -80,6 +84,9 @@ def rate_policy(policy: PolicyInput, rate_card_root: str | Path = RATE_CARD_ROOT
     if business_issues:
         trace.extend(business_issues)
     for component in (od, tp):
+        if component.rate_percent is not None:
+            # One spelling for every insurer: 38, 12.5 (not 38.00, 0.0 or 3E+1).
+            component.rate_percent = plain_decimal(component.rate_percent)
         if (component.applicable and component.status == DecisionStatus.RESOLVED
                 and component.commission_amount is None
                 and not any("Commission amount not calculated" in issue for issue in component.issues)):

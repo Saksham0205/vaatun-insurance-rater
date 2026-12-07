@@ -60,7 +60,13 @@ export function RatingReview({
     setDraft(Object.fromEntries(Object.entries(saved).map(([k, v]) => [k, String(v)])));
   }, [result]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const required = useMemo(() => options?.required_by_insurer[insurer] || [], [options, insurer]);
+  // The backend lists only what this policy's grid selects on (car vs two-wheeler, product).
+  // Analyses stored before that list existed fall back to the insurer-wide list.
+  const policyRequired: string[] | undefined = result?.required_inputs;
+  const required = useMemo(
+    () => policyRequired ?? options?.required_by_insurer[insurer] ?? [],
+    [policyRequired, options, insurer],
+  );
   const fields = useMemo(() => {
     if (!options) return [];
     const ordered = [...options.fields].sort((a, b) => {
@@ -68,7 +74,7 @@ export function RatingReview({
         rb = required.indexOf(b.name);
       return (ra < 0 ? 99 : ra) - (rb < 0 ? 99 : rb);
     });
-    return showAll || !required.length ? ordered : ordered.filter(f => required.includes(f.name));
+    return showAll ? ordered : ordered.filter(f => required.includes(f.name));
   }, [options, required, showAll]);
 
   if (!result?.policy_input) {
@@ -202,16 +208,14 @@ export function RatingReview({
                 Reset to PDF values
               </button>
             )}
-            {required.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setShowAll(v => !v)}
-                className="inline-flex items-center gap-1 px-1 text-[14px] font-medium text-accent hover:underline"
-              >
-                {showAll ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                {showAll ? 'Show rate-card inputs only' : 'Show all inputs'}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setShowAll(v => !v)}
+              className="inline-flex items-center gap-1 px-1 text-[14px] font-medium text-accent hover:underline"
+            >
+              {showAll ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+              {showAll ? 'Show rate-card inputs only' : 'Show all inputs'}
+            </button>
             {Object.keys(saved).length > 0 && (
               <span className="ml-auto inline-flex items-center gap-1 text-[13px] font-medium text-accent">
                 <UserCheck size={15} />
@@ -222,7 +226,9 @@ export function RatingReview({
             )}
           </div>
           <p className="mb-0 mt-4 max-w-[760px] text-[13px] leading-5 text-muted">
-            Fields marked * are what the {insurerName(insurer) || 'selected'} rate card selects on.
+            {required.length > 0
+              ? `Fields marked * are what the ${insurerName(insurer) || 'selected'} rate card selects on for this policy. `
+              : 'No rate-card selector applies to this policy; use Show all inputs to correct a value read from the PDF. '}
             Values you enter are recorded as &ldquo;Operator review&rdquo; evidence and the
             commission is recomputed from the rate card; the PDF is not re-read.
           </p>

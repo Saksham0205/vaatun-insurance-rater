@@ -136,7 +136,9 @@ def _label_value_candidates(parsed, label_pattern, value_pattern, converter, *, 
                                         value_line, matched.group(0), label_line))
             if not choices:
                 continue
-            choices.sort(key=lambda item: (item[0], item[1]))
+            # Every candidate is already on the label's row (within max_y_delta), so the
+            # nearest column is the label's value; the next column belongs to another label.
+            choices.sort(key=lambda item: (item[1], item[0]))
             best = choices[0]
             # Two equally positioned, valid values are conflicting evidence;
             # retain both rather than choosing based on OCR reading order.
@@ -205,6 +207,55 @@ def _search(lines, pattern, converter=lambda m: m.group(1)):
     return None
 
 
+_TITLE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    # Two-wheeler titles decide the vehicle class; the cover (1+1, SATP, SAOD,
+    # 1+5, 5+5) is read from the period table during classification.
+    ("two_wheeler", re.compile(
+        # OCR can drop every space ("TwoWheelerPackagePolicy").
+        r"(?:two|2)[\s-]*wheeler[^\n]{0,40}?(?:insurance|policy)", re.I)),
+    ("Standalone TP", re.compile(
+        r"(?:digit\s*)?private\s*car\s*liability\s*only\s*policy|stand[\s-]*alone\s*(?:tp|third[\s-]*party)"
+        r"(?:\s*liability)?\s*policy|auto\s*secure\s*[-–]?\s*liability\s*only\s*policy", re.I)),
+    ("SAOD", re.compile(
+        r"(?:private\s*car\s*)?(?:stand[\s-]*alone\s*own[\s-]*damage|own[\s-]*damage\s*only|saod)"
+        r"\s*(?:motor\s*)?(?:policy|cover|insurance)", re.I)),
+    ("Private Car Package", re.compile(
+        r"(?:private\s*car\s*)?(?:package|comprehensive(?:\s*package)?)\s*(?:motor\s*)?policy", re.I)),
+]
+
+
+def _ordered_page_text(page: dict[str, Any]) -> str:
+    """Page text top to bottom, by line position when the parser has it."""
+    lines = page.get("ocr_lines") or page.get("text_lines")
+    if lines:
+        return "\n".join(str(line["text"]) for line in sorted(lines, key=lambda l: (l["y"], l["x"])))
+    return page.get("text", "")
+
+
+def _policy_title(parsed: dict[str, Any]) -> ExtractedFact | None:
+    for page in parsed["pages"]:
+        text = _ordered_page_text(page)
+        hits = []
+        for kind, pattern in _TITLE_PATTERNS:
+            match = pattern.search(text)
+            if match:
+                hits.append((match.start(), kind, match.group(0)))
+        if not hits:
+            continue
+        _, kind, raw = min(hits)
+        if kind == "two_wheeler":
+            if re.search(r"liability\s*only|stand[\s-]*alone\s*(?:tp|third)", raw, re.I):
+                value = "Two-Wheeler Liability Only"
+            elif re.search(r"own[\s-]*damage|saod", raw, re.I):
+                value = "Two-Wheeler Own Damage Only"
+            else:
+                value = "Two-Wheeler"
+        else:
+            value = kind
+        return _fact(parsed, page["page_number"], raw.strip(), 0.80 if page.get("ocr_used") else 1.0, value)
+    return None
+
+
 def extract_structured_facts(parsed: dict[str, Any]) -> StructuredPolicyFacts:
     lines = list(_lines(parsed))
     out = StructuredPolicyFacts()
@@ -213,7 +264,7 @@ def extract_structured_facts(parsed: dict[str, Any]) -> StructuredPolicyFacts:
         ("hdfc-ergo", r"HDFC\s*ERGO|HDFC ERGO GENERAL"),
         ("godigit", r"GO\s*DIGIT|DIGIT GENERAL INSURANCE"),
         ("reliance-indusind", r"RELIANCE(?:\s*GENERAL|\s*INSURANCE)?"),
-        ("tata-aig", r"TATA\s*AIG|TATA AIG GENERAL"),
+        ("tata-aig", r"TATA\s*A[I1l|]G|TATA AIG GENERAL"),  # OCR reads the I of AIG as l or 1
     ]
     # Current insurer comes from the document masthead/issuer area, never from
     # whole-document occurrence counts (which include prior-insurer references).
@@ -268,30 +319,10 @@ def extract_structured_facts(parsed: dict[str, Any]) -> StructuredPolicyFacts:
 
     # Product is selected only from explicit policy-title/product/schedule language.
     # Generic third-party/liability coverage clauses are not product selectors.
-    product_hits = []
-    two_wheeler_title = re.compile(
-        r"two[\s-]*wheeler\s*(?:package\s*|liability\s*only\s*|comprehensive\s*)?(?:insurance|policy)", re.I)
-    for page in parsed["pages"]:
-        page_text = page.get("text", "")
-        tw = two_wheeler_title.search(page_text)
-        if tw:
-            # A two-wheeler title decides the vehicle class; the cover (1+1, SATP,
-            # SAOD, ...) is read from the period table during classification.
-            value = "Two-Wheeler Liability Only" if re.search(r"liability\s*only", tw.group(0), re.I) else "Two-Wheeler"
-            product_hits.append(_fact(parsed, page["page_number"], tw.group(0),
-                                      0.80 if page.get("ocr_used") else 1.0, value))
-            continue
-        satp = re.search(r"(?:digit\s*)?private\s*car\s*liability\s*only\s*policy|standalone\s*tp\s*policy|auto\s*secure\s*[-–]?\s*liability\s*only\s*policy", page_text, re.I)
-        package = re.search(r"(?:private\s*car\s*)?(?:package|comprehensive(?:\s*package)?)\s*(?:motor\s*)?policy", page_text, re.I)
-        if satp:
-            product_hits.append(_fact(parsed, page["page_number"], satp.group(0), 0.80 if page.get("ocr_used") else 1.0, "Standalone TP"))
-        if package:
-            product_hits.append(_fact(parsed, page["page_number"], package.group(0), 0.80 if page.get("ocr_used") else 1.0, "Private Car Package"))
-    products = {fact.value for fact in product_hits}
-    if len(products) == 1:
-        out.policy_type = product_hits[0]
-    elif len(products) > 1:
-        out.conflicts["policy_type"] = product_hits
+    # The title is the first product phrase on the first page that has one: a
+    # cross-sell line ("Buy Two Wheeler Insurance online") or policy wording
+    # further down must not override what the schedule says it is.
+    out.policy_type = _policy_title(parsed)
 
     fuel_hits = []
     for p, t, c in lines:
@@ -353,7 +384,7 @@ def extract_structured_facts(parsed: dict[str, Any]) -> StructuredPolicyFacts:
         ("manufacture_year", r"(?:Year\s*of\s*Manufacture|Manufacture\s*Year|MFG\.?\s*Year)\s*[:\-]?\s*((?:19|20)[0-9]{2})", lambda m: int(m.group(1))),
         ("od_premium", r"(?:Net|Total)\s+Own\s+Damage\s+Premium\s*\(a\)\s*[:\s\u20b9]*([0-9,]+(?:\.[0-9]{1,2})?)", lambda m: Decimal(m.group(1).replace(",", ""))),
         ("tp_premium", r"Net\s+Liability\s+Premium\s*\(b\)\s*[:\s\u20b9]*([0-9,]+(?:\.[0-9]{1,2})?)", lambda m: Decimal(m.group(1).replace(",", ""))),
-        ("registration_number", r"Registration\s*(?:No\.?|Number)\s*[:\-]?\s*([A-Z]{2}[\s-]*[0-9]{1,2}[\s-]*[A-Z]{0,3}[\s-]*[0-9]{1,4})\b",
+        ("registration_number", r"Registration\s*(?:No\.?|Number)\s*[:\-]?\s*([A-Z]{2}[\s-]*[0-9]{1,2}[\s-]*(?:[A-Z][\s-]+)?[A-Z]{0,3}[\s-]*[0-9]{1,4})\b",
          lambda m: re.sub(r"[\s-]+", "", m.group(1)).upper()),
     ):
         if getattr(out, name) is not None or name in out.conflicts:
@@ -737,6 +768,8 @@ def result_dict(result: DocumentDecision) -> dict[str, Any]:
         # Extracted inputs (with evidence) are kept so a reviewer can correct them and re-rate.
         "policy_input": review.policy_to_dict(result.policy_input),
         "rating_inputs": review.rating_inputs(result.policy_input),
+        # Only the inputs this policy's grid selects on (car vs two-wheeler, product).
+        "required_inputs": review.required_inputs(result.policy_input),
         "overrides": {},
         "rating_trace": result.decision.trace,
         "totals": review.totals(result.decision),

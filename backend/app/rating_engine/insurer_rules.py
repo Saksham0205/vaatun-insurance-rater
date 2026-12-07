@@ -12,14 +12,18 @@ it came from as evidence.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable
+
+from .models import plain_decimal
 
 
 MONEY = re.compile(r"^-?(?:Rs\.?|₹)?\s*([0-9]{1,3}(?:,[0-9]{2,3})+|[0-9]+)(?:\.[0-9]{1,2})?$")
 YEAR = re.compile(r"\b(19[5-9][0-9]|20[0-4][0-9])\b")
-REG_MARK = re.compile(r"\b([A-Z]{2})[\s-]*([0-9]{1,2})[\s-]*([A-Z]{1,3})[\s-]*([0-9]{3,4})\b")
+# Delhi marks carry a one-letter category after the RTO number, often written
+# apart from the series: "DL-3C-AB-1234" or "DL 3C AB 1234".
+REG_MARK = re.compile(r"\b([A-Z]{2})[\s-]*([0-9]{1,2})[\s-]*([A-Z]{1,3})(?:[\s-]*([A-Z]{1,3}))?[\s-]*([0-9]{3,4})\b")
 FUELS = {"petrol": "Petrol", "diesel": "Diesel", "cng": "CNG", "lpg": "LPG", "electric": "Electric",
          "battery": "Electric", "ev": "Electric", "hybrid": "Hybrid"}
 MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct",
@@ -66,7 +70,7 @@ def _money(text: str) -> Decimal | None:
     if not match:
         return None
     try:
-        return Decimal(cleaned.replace(",", "").lstrip("-")).quantize(Decimal("0.01")).normalize()
+        return plain_decimal(Decimal(cleaned.replace(",", "").lstrip("-")).quantize(Decimal("0.01")))
     except InvalidOperation:
         return None
 
@@ -149,7 +153,7 @@ def p_registration(text: str) -> str | None:
     match = REG_MARK.search(text.upper())
     if not match:
         return None
-    return "".join(match.groups())
+    return "".join(part for part in match.groups() if part)
 
 
 def p_percent(text: str) -> Decimal | None:
@@ -159,10 +163,13 @@ def p_percent(text: str) -> Decimal | None:
 
 def p_date(text: str) -> str | None:
     """Return ISO date from '29 Mar, 2026', '23-Dec-2025', '25-Mar-2026 00:00:01' or '01/04/2026'."""
-    m = re.search(r"\b([0-3]?\d)[\s-]*([A-Za-z]{3})[a-z]*[\s,.-]*((?:19|20)\d\d)\b", text)
+    # OCR glues words and times to dates ("From29Mar,202600:01hrs"), so digits are
+    # bounded by non-digits rather than word boundaries, and a year may run into a time.
+    year_end = r"(?=$|\D|\d\d:\d\d)"
+    m = re.search(r"(?<!\d)([0-3]?\d)[\s-]*([A-Za-z]{3})[a-z]*[\s,.-]*((?:19|20)\d\d)" + year_end, text)
     if m and m.group(2).casefold()[:3] in MONTHS:
         return f"{m.group(3)}-{MONTHS[m.group(2).casefold()[:3]]:02d}-{int(m.group(1)):02d}"
-    m = re.search(r"\b([0-3]?\d)[/.-]([01]?\d)[/.-]((?:19|20)\d\d)\b", text)
+    m = re.search(r"(?<!\d)([0-3]?\d)[/.-]([01]?\d)[/.-]((?:19|20)\d\d)" + year_end, text)
     if m and 1 <= int(m.group(2)) <= 12:
         return f"{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}"
     return None
@@ -171,8 +178,10 @@ def p_date(text: str) -> str | None:
 def _split_make(text: str) -> tuple[str | None, str | None]:
     upper = re.sub(r"\s+", " ", text.upper().replace("/", " / ")).strip(" /")
     for make in KNOWN_MAKES:
-        if upper.startswith(make):
-            model = upper[len(make):].strip(" /-")
+        # OCR can drop the space inside a make ("MARUTISUZUKI", "ROYALENFIELD").
+        match = re.match(re.escape(make).replace(r"\ ", r"\s*"), upper)
+        if match:
+            model = upper[match.end():].strip(" /-")
             return make.title() if make not in {"MG", "BMW", "BYD", "KIA"} else make, model or None
     return None, None
 
@@ -346,6 +355,11 @@ def apply_insurer_rules(parsed: dict[str, Any], facts) -> None:
         facts.conflicts.pop(name, None)
         setattr(facts, name, _fact(parsed, hit.page, hit.text, hit.confidence, hit.value, hit.label))
     if facts.make is not None:
+        known, _ = _split_make(str(facts.make.value))
+        compact = lambda text: re.sub(r"\s+", "", text).casefold()
+        if known and compact(known) == compact(str(facts.make.value)):
+            # One spelling per make ("MAHINDRA" and "Mahindra" are the same make).
+            facts.make = replace(facts.make, value=known)
         combined = f"{facts.make.value} {facts.model.value if facts.model else ''}".strip()
         if facts.make_model is None or str(facts.make_model.value) != combined:
             facts.make_model = _fact(parsed, facts.make.page, facts.make.text, facts.make.confidence, combined,

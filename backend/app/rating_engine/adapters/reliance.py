@@ -32,6 +32,7 @@ RTO mapping uses 'RTO List' sheet (Region_Code, Column1=RTO code, Region_City, Z
 from __future__ import annotations
 
 import hashlib
+import re
 from decimal import Decimal
 from pathlib import Path
 
@@ -119,6 +120,7 @@ _CITY_REGION_MAP: dict[str, tuple[str, str]] = {
     "erode": ("SOUTH", "tamilnadu"),
     "madurai": ("SOUTH", "tamilnadu"),
     "pondicherry": ("SOUTH", "tamilnadu"),
+    "puducherry": ("SOUTH", "tamilnadu"),
     "tamilnadu": ("SOUTH", "tamilnadu"),
     "tamil nadu": ("SOUTH", "tamilnadu"),
     # NORTH
@@ -135,6 +137,11 @@ _CITY_REGION_MAP: dict[str, tuple[str, str]] = {
     # EAST
     "ne": ("EAST", "ne , odisha, chhattisgarh"),
     "northeast": ("EAST", "ne , odisha, chhattisgarh"),
+    "north east": ("EAST", "ne , odisha, chhattisgarh"),
+    # The North-East states the grid's "NE" row stands for.
+    **{state: ("EAST", "ne , odisha, chhattisgarh") for state in (
+        "assam", "arunachal pradesh", "manipur", "meghalaya", "mizoram", "nagaland", "sikkim", "tripura")},
+    "orissa": ("EAST", "ne , odisha, chhattisgarh"),
     "odisha": ("EAST", "ne , odisha, chhattisgarh"),
     "chhattisgarh": ("EAST", "ne , odisha, chhattisgarh"),
     "bhubaneswar": ("EAST", "ne , odisha, chhattisgarh"),
@@ -186,8 +193,9 @@ class RelianceAdapter:
                 tp.issues.extend(geo_issues)
             return od, tp
 
-        # Resolve fuel group
-        fuel_group, fuel_issues = self._resolve_fuel(policy)
+        # Fuel selects between the Petrol and Diesel Package columns only; the
+        # SAOD and STP columns are the same for every fuel, so they don't need it.
+        fuel_group, fuel_issues = self._resolve_fuel(policy) if product == "Package" else (None, [])
         if fuel_issues:
             if od_applicable:
                 od.issues.extend(fuel_issues)
@@ -344,18 +352,14 @@ class RelianceAdapter:
                 "RTO or state/geography is required for Reliance regional grid lookup."
             ]
 
-        # Try RTO first
-        if rto:
-            rto_lower = rto.lower()
+        # RTO city first, then state. Keys match whole words only: a substring
+        # match put Tirunelveli and Nellore on the North-East ("ne") row.
+        for text in (rto, geo):
+            if not text:
+                continue
+            words = " ".join(re.findall(r"[a-z]+", text.lower()))
             for key, (zone, region) in _CITY_REGION_MAP.items():
-                if key in rto_lower or rto_lower in key:
-                    return zone, region, []
-
-        # Try geography/state
-        if geo:
-            geo_lower = geo.lower()
-            for key, (zone, region) in _CITY_REGION_MAP.items():
-                if key in geo_lower or geo_lower in key:
+                if re.search(rf"\b{re.escape(key)}\b", words):
                     return zone, region, []
 
         return None, None, [

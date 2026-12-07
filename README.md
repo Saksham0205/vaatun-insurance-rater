@@ -44,8 +44,10 @@ the insurers' own grids.
    basis, the ₹ commission and the rate-card evidence.
 5. **Supply missing inputs.** Some grids select on values a policy doesn't print (for example fuel on
    HDFC/Reliance, or Tata AIG segment and business type). The reviewer picks them under *Review rating
-   inputs* from the rate card's own vocabulary. They are stored as "Operator review" evidence and the
-   commission is recomputed without re-reading the PDF.
+   inputs* from the rate card's own vocabulary. Only the inputs the policy's own grid selects on are
+   listed (a private car is never asked for a two-wheeler body type; a TP-only policy is not asked for an
+   OD premium). They are stored as "Operator review" evidence and the commission is recomputed without
+   re-reading the PDF.
 
 The four PDFs in [`sample-policies/`](sample-policies) (one per insurer) are good for trying it out.
 

@@ -6,6 +6,13 @@ from enum import StrEnum
 from typing import Any
 
 
+def plain_decimal(value: Decimal) -> Decimal:
+    """Drop trailing zeros without scientific notation: 15200.00 -> 15200 (not 1.52E+4), 601.20 -> 601.2."""
+    if value == value.to_integral_value():
+        return value.quantize(Decimal(1))
+    return value.normalize()
+
+
 class DecisionStatus(StrEnum):
     RESOLVED = "resolved"
     NOT_APPLICABLE = "not_applicable"

@@ -59,6 +59,65 @@ REQUIRED_BY_INSURER: dict[str, list[str]] = {
                  "vehicle_segment", "ncb_state", "od_premium", "tp_premium", "net_premium"],
 }
 
+
+def _premiums(product: str, od_field: str = "od_premium", tp_field: str = "tp_premium") -> list[str]:
+    """Premium bases a product is paid on: no OD for TP-only covers, no TP for OD-only covers."""
+    tp_only = product in ("SATP", "TW SATP")
+    od_only = product in ("SAOD", "TW SAOD")
+    return ([] if tp_only else [od_field]) + ([] if od_only else [tp_field])
+
+
+def _grid_inputs(insurer: str, product: str, policy: PolicyInput) -> list[str]:
+    """Selectors the insurer's grid for this product actually reads (see adapters/*)."""
+    body = (policy.body_type or "").casefold()
+    if product in TW_PRODUCTS:
+        if insurer == "godigit":
+            segment = ["body_type"] + (["engine_cc", "make"] if body == "motorcycle" else [])
+            return ["rto_code", *segment, *_premiums(product)]
+        if insurer == "reliance-indusind":
+            fresh = ["make", "fuel"] if product in ("TW 1+5", "TW 5+5") else []
+            return ["body_type", "rto_code", "geography", *fresh, *_premiums(product)]
+        if insurer == "tata-aig":
+            return ["body_type", "business_type", "territory", *_premiums(product)]
+        return []
+    if insurer == "hdfc-ergo":
+        return [] if product == "SATP" else ["geography", "fuel", "ncb_state", "od_premium"]
+    if insurer == "reliance-indusind":
+        package = ["fuel", "engine_cc"] if product == "Package" else []
+        return ["geography", *package, *_premiums(product)]
+    if insurer == "godigit":
+        if product == "SATP":
+            return ["rto_code", "fuel", "engine_cc", "vehicle_age_years", "tp_premium"]
+        if product == "Package":
+            return ["business_type", "rto_code", "make", "od_premium"]
+        return []  # the workbook has no 4W SAOD grid
+    if insurer == "tata-aig":
+        ncb = [] if product == "SATP" else ["ncb_state"]
+        basis = ["net_premium"] if product == "SATP" else ["od_premium"]
+        return ["geography", "business_type", "fuel", "vehicle_segment", *ncb, *basis]
+    return []
+
+
+def required_inputs(policy: PolicyInput) -> list[str]:
+    """Inputs this policy's rating needs, given its insurer, vehicle class and product.
+
+    Only what the selected grid reads is listed, so a private-car policy is never
+    asked for a two-wheeler body type (and vice versa). Vehicle class and policy
+    type are listed only when they could not be read, because nothing can be
+    rated until they are known.
+    """
+    from .classification import classify_policy
+    from .identification import identify_from_policy
+
+    insurer, _ = identify_from_policy(policy)
+    if insurer is None:
+        return []
+    product, _ = classify_policy(policy)
+    if product is None:
+        return ["vehicle_class", "policy_type"]
+    return ([] if policy.vehicle_class else ["vehicle_class"]) + _grid_inputs(insurer, product, policy)
+
+
 # Evidence keys the adapters check for each overridable field.
 _EVIDENCE_KEYS = {"geography": ["geography", "state"], "policy_type": ["policy_type", "cover"]}
 
@@ -199,6 +258,7 @@ def rerate(result: dict[str, Any], raw_overrides: dict[str, Any],
     updated = dict(result)
     updated["overrides"] = overrides
     updated["rating_inputs"] = rating_inputs(policy)
+    updated["required_inputs"] = required_inputs(policy)
     updated["rating_trace"] = decision.trace
     updated["totals"] = totals(decision)
     updated["decisions"] = {"overall": decision.status.value,

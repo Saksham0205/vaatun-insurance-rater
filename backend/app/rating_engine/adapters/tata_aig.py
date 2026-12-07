@@ -43,6 +43,7 @@ Fuel: rows for CNG and Electric are preferred over "Other Than Diesel" when pres
 from __future__ import annotations
 
 import hashlib
+import re
 from decimal import Decimal
 from pathlib import Path
 
@@ -481,6 +482,15 @@ class TataAIGAdapter:
         for alias, territory in _TERRITORY_ALIASES.items():
             if rto == alias or geo == alias:
                 return territory, []
+
+        # Printed RTO text often adds the state ("MAHARASHTRA - Pune"). A whole-word
+        # territory name in it is accepted only when exactly one territory is named.
+        for text in (rto, geo):
+            words = " ".join(re.findall(r"[a-z]+", text))
+            named = {territory for alias, territory in _TERRITORY_ALIASES.items()
+                     if re.search(rf"\b{re.escape(alias)}\b", words)}
+            if len(named) == 1:
+                return named.pop(), []
 
         if not rto and not geo:
             return None, [

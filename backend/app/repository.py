@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -22,13 +22,23 @@ class PersistenceError(RuntimeError):
     pass
 
 
-@lru_cache(maxsize=1)
+_thread_clients = threading.local()
+
+
 def _service_client() -> Client:
-    """Shared for the process: reusing its HTTP connections makes each query ~60 ms
-    instead of paying client creation and a TLS handshake on every request."""
+    """One client per worker thread, reused across requests on that thread.
+
+    Reusing connections keeps each query ~60 ms instead of paying client creation
+    and a TLS handshake every time. A single client shared by all threads is not
+    safe: its HTTP/2 connection fails with "Server disconnected" when two requests
+    (e.g. an upload and an analysis) use it at the same moment.
+    """
     if not settings.supabase_url or not settings.supabase_service_role_key:
         raise PersistenceError("Supabase persistence is not configured.")
-    return create_client(settings.supabase_url, settings.supabase_service_role_key)
+    client = getattr(_thread_clients, "client", None)
+    if client is None:
+        client = _thread_clients.client = create_client(settings.supabase_url, settings.supabase_service_role_key)
+    return client
 
 
 class SupabaseRepository:
@@ -39,9 +49,8 @@ class SupabaseRepository:
 
     @property
     def client(self) -> Client:
-        if self._client is None:
-            self._client = _service_client()
-        return self._client
+        # Resolved on every call: one request's calls can run on different worker threads.
+        return self._client if self._client is not None else _service_client()
 
     def find_document_by_hash(self, user_id: str, sha256: str) -> dict[str, Any] | None:
         rows = self.client.table("documents").select("*").eq("user_id", user_id).eq("sha256", sha256).limit(1).execute().data

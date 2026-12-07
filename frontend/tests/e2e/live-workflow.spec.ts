@@ -17,7 +17,9 @@ async function signIn(page: Page, email: string, password: string) {
   await page.getByLabel('Work email').fill(email);
   await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: /Sign in/ }).click();
-  await expect(page.getByRole('heading', { name: 'Policies' })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('heading', { name: 'Policies', exact: true })).toBeVisible({
+    timeout: 30_000,
+  });
 }
 
 test('live Supabase user workflow, refresh persistence, logout and User B isolation', async ({

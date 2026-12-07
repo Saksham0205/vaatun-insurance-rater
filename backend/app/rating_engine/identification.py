@@ -7,7 +7,7 @@ INSURER_ALIASES = {
     "godigit": ("go digit", "godigit", "digit general"),
     "hdfc-ergo": ("hdfc ergo", "hdfc general"),
     "reliance-indusind": ("reliance general", "reliance insurance", "reliance indusind"),
-    "tata-aig": ("tata aig", "tata-aig"),
+    "tata-aig": ("tata aig", "tata-aig", "tata alg", "tata a1g"),  # OCR reads the I of AIG as l or 1
 }
 
 

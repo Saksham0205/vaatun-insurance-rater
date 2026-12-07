@@ -13,6 +13,7 @@ Source: Large Insurance Brokers Mar'26 - Shared.xlsx
 from __future__ import annotations
 
 import hashlib
+import re
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,7 @@ from typing import Any
 import openpyxl
 
 from ..exceptions import exception_decision
-from ..models import (Component, ComponentDecision, DecisionStatus,
+from ..models import (plain_decimal, Component, ComponentDecision, DecisionStatus,
                       NormalizedRateRule, PolicyInput, SourceRef, SourceValue)
 
 GODIGIT_FILENAME = "Large Insurance Brokers Mar'26 - Shared.xlsx"
@@ -91,6 +92,21 @@ def _sha256(path: Path) -> str:
         for block in iter(lambda: f.read(1048576), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def _cluster_names(row_cluster: str) -> set[str]:
+    """Clusters one 4W SATP row covers, upper-cased.
+
+    The grid shares one row between clusters the 4W RTO sheet keeps apart:
+    'Delhi/NCR' covers DELHI and NCR, 'AP TS_Good1/Good2' covers AP TS_GOOD1 and
+    AP TS_GOOD2, 'JH_Bad/JH_Good' covers JH_BAD and JH_GOOD.
+    """
+    parts = [part.strip() for part in str(row_cluster).split("/") if part.strip()]
+    if not parts:
+        return set()
+    prefix = parts[0].rsplit("_", 1)[0] + "_" if "_" in parts[0] else ""
+    names = {parts[0]} | {part if "_" in part or not prefix else prefix + part for part in parts[1:]}
+    return {name.upper() for name in names}
 
 
 class GoDigitAdapter:
@@ -181,7 +197,7 @@ class GoDigitAdapter:
         wb = openpyxl.load_workbook(self._path, data_only=True, read_only=True)
         try:
             ws = wb["4W SATP"]
-            matched_rows: list[tuple[int, Any, Any]] = []
+            matched_rows: list[tuple[int, Any, Any, str, str]] = []
             for row_idx, row in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2):
                 row_cluster = str(row[1] or "").strip() if row[1] is not None else ""
                 row_segment = str(row[2] or "").strip() if row[2] is not None else ""
@@ -189,14 +205,31 @@ class GoDigitAdapter:
                 raw_cd2 = row[4]
                 note = row[5]
 
-                cluster_match = row_cluster.upper() == cluster.upper()
+                cluster_match = cluster.upper() in _cluster_names(row_cluster)
                 segment_match = self._satp_segment_matches(row_segment, segment, fuel_group, engine_cc)
                 age_match = row_age.upper() == "ALL" or row_age == age_band
 
                 if cluster_match and segment_match and age_match:
-                    matched_rows.append((row_idx, raw_cd2, note))
+                    matched_rows.append((row_idx, raw_cd2, note, row_segment, row_age))
         finally:
             wb.close()
+
+        if len(matched_rows) > 1:
+            # A general row and a narrower exception can both match, e.g. Kerala
+            # 'Petrol>1000' (All ages, note: "1000-1500CC and <10 age is declined")
+            # and 'Petrol 1000-1500' (<10, 0). The narrower row is the exception
+            # the note describes, so the most specific cc band and age band win.
+            def specificity(item):
+                seg, age = item[3], item[4]
+                band = 2 if re.search(r"\d+\s*-\s*\d+", seg) else 1 if re.search(r"[<>]", seg) else 0
+                return band, 0 if age.upper() == "ALL" else 1
+            best = max(specificity(item) for item in matched_rows)
+            matched_rows = [item for item in matched_rows if specificity(item) == best]
+            # Duplicate rows that print the same rate (e.g. 0.05 and 0.0499999...) agree.
+            rates = {round(float(item[1]), 4) if isinstance(item[1], (int, float)) else item[1]
+                     for item in matched_rows}
+            if len(rates) == 1:
+                matched_rows = matched_rows[:1]
 
         source_ref = SourceRef(GODIGIT_FILENAME, file_sha, sheet="4W SATP", role="rate_card_source")
         tp.evidence = [*rto_evidence, source_ref]
@@ -207,6 +240,7 @@ class GoDigitAdapter:
         if not matched_rows:
             tp.issues.append(
                 f"No Go Digit 4W SATP row matches cluster={cluster!r}, segment={segment!r}, age={age_band!r}."
+                + (" Engine capacity (cc) is needed to pick the segment." if engine_cc is None else "")
             )
             return tp
 
@@ -217,7 +251,8 @@ class GoDigitAdapter:
             )
             return tp
 
-        row_idx, raw_cd2, note = matched_rows[0]
+        row_idx, raw_cd2, note, row_segment, _ = matched_rows[0]
+        tp.selected_conditions["segment"] = row_segment  # the grid's own wording, e.g. 'CNG' for every cc
         cell_ref = SourceRef(GODIGIT_FILENAME, file_sha, sheet="4W SATP", cell=f"E{row_idx}", role="rate_cell")
         tp.evidence.append(cell_ref)
 
@@ -234,7 +269,7 @@ class GoDigitAdapter:
         # payout rates in decimal form, so SATP Max CD2 is read the same way and
         # applied to the TP premium. This reading is disclosed on the decision.
         try:
-            rate = (Decimal(str(raw_cd2)) * Decimal(100)).quantize(Decimal("0.01")).normalize()
+            rate = plain_decimal((Decimal(str(raw_cd2)) * Decimal(100)).quantize(Decimal("0.01")))
         except Exception:
             tp.issues.append(f"Go Digit 4W SATP: Max CD2 cell E{row_idx} is not numeric ({raw_cd2!r}).")
             return tp
@@ -482,10 +517,27 @@ class GoDigitAdapter:
 
     def _satp_segment_matches(self, row_segment: str, segment: str,
                               fuel_group: str, engine_cc: int | None) -> bool:
-        """Check whether a source segment string matches the policy segment."""
-        rs = row_segment.strip().replace(" ", "")
-        ps = segment.strip().replace(" ", "")
-        return rs.upper() == ps.upper()
+        """Check whether a grid segment covers this fuel group and engine capacity.
+
+        The sheet writes segments differently per cluster: 'CNG' (every cc),
+        'CNG<1000', 'CNG 1000-1500', 'Petrol>1500', 'Diesel'. Bands are read as
+        half-open ranges, as the rest of the adapter does: '<N' is cc < N,
+        'A-B' is A <= cc < B and '>N' is cc >= N.
+        """
+        match = re.fullmatch(r"\s*(petrol|diesel|cng)\s*(?:(<|>)\s*(\d+)|(\d+)\s*-\s*(\d+))?\s*",
+                             row_segment, re.I)
+        if not match or match.group(1).lower() != fuel_group:
+            return False
+        op, bound, low, high = match.group(2), match.group(3), match.group(4), match.group(5)
+        if op is None and low is None:
+            return True  # one row for every capacity of this fuel
+        if engine_cc is None:
+            return False
+        if op == "<":
+            return engine_cc < int(bound)
+        if op == ">":
+            return engine_cc >= int(bound)
+        return int(low) <= engine_cc < int(high)
 
     def _resolve_make_group(self, make_lower: str) -> tuple[int, list[str]]:
         """Return the column index (0-indexed within row tuple) and any issues."""

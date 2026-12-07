@@ -5,6 +5,7 @@ TWO_WHEELER = "Two-wheeler"
 # Two-wheeler products, named as the rate cards name their grids.
 TW_PRODUCTS = ("TW 1+1", "TW SATP", "TW SAOD", "TW 1+5", "TW 5+5")
 CAR_PRODUCTS = ("Package", "SAOD", "SATP")
+TW_BODY_TYPES = ("scooter", "motorcycle", "moped")
 
 
 def is_two_wheeler(policy: PolicyInput) -> bool:
@@ -23,6 +24,8 @@ def classify_two_wheeler(policy: PolicyInput) -> tuple[str | None, list[str]]:
         return stated, []
     if "liability only" in stated.casefold():
         return "TW SATP", []
+    if "own damage only" in stated.casefold():
+        return "TW SAOD", []
     od, tp = policy.od_tenure_years, policy.tp_tenure_years
     if od is None and tp is None:
         return None, ["Two-wheeler cover period is missing; cannot tell 1+1, SATP, SAOD, 1+5 or 5+5. "
@@ -50,6 +53,11 @@ def classify_policy(policy: PolicyInput) -> tuple[str | None, list[str]]:
     if stated in TW_PRODUCTS:
         return None, [f"Policy type '{stated}' is a two-wheeler product, but the vehicle is not a two-wheeler. "
                       "Set the vehicle class to Two-wheeler in Review rating inputs if that is wrong."]
+    if (policy.body_type or "").casefold() in TW_BODY_TYPES:
+        # Guard: a scooter or motorcycle is never rated on a car grid, even when the
+        # title and body type disagree and so the vehicle class is unknown.
+        return None, [f"Body type '{policy.body_type}' is a two-wheeler, but the vehicle class is not "
+                      "Two-wheeler. Check the vehicle class in Review rating inputs."]
     if not policy.policy_type and not policy.cover:
         return None, ["Policy type/cover is missing; cannot classify package, SAOD or SATP."]
     raw = f"{policy.policy_type or ''} {policy.cover or ''}".casefold().replace("-", " ")

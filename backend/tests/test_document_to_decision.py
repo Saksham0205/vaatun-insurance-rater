@@ -37,7 +37,7 @@ EXPECTED_FACTS = {
         "insurer": "godigit", "policy_type": "Standalone TP", "fuel": "Petrol",
         "previous_insurer": "Go Digit General Insurance Ltd.", "engine_cc": "1086", "manufacture_year": None,
         "registration_year": "2019", "rto": "Kanpur Nagar,UTTAR PRADESH", "state": "Uttar Pradesh",
-        "registration_number": "UP78FZ1372", "make_model": "HYUNDAI SANTRO NEW/1.1MT CORPORATE",
+        "registration_number": "UP78FZ1372", "make_model": "Hyundai SANTRO NEW/1.1MT CORPORATE",
         "policy_start_date": "2026-03-25", "tp_premium": "3466", "net_premium": "3466"},
     "pvt-car-satp-tata-aig.pdf": {
         "insurer": "tata-aig", "policy_type": "Standalone TP", "fuel": "CNG", "engine_cc": "998",

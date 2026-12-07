@@ -26,7 +26,7 @@ from typing import Any
 
 import openpyxl
 
-from ..models import Component, ComponentDecision, DecisionStatus, PolicyInput, SourceRef
+from ..models import Component, ComponentDecision, DecisionStatus, PolicyInput, SourceRef, plain_decimal
 from .godigit import GODIGIT_CARD_VERSION, GODIGIT_FILENAME, _sha256
 
 RTO_SHEET = "2W RTO's"
@@ -162,7 +162,7 @@ class GoDigitTwoWheelerAdapter:
         if raw is None or raw == "":
             return fail(f"Go Digit {GRID_SHEET}!{col_letter}{row_idx} is empty. Missing is not zero.")
         try:
-            rate = (Decimal(str(raw)) * 100).quantize(Decimal("0.01")).normalize()
+            rate = plain_decimal((Decimal(str(raw)) * 100).quantize(Decimal("0.01")))
         except Exception:
             return fail(f"Go Digit {GRID_SHEET}!{col_letter}{row_idx} is not a number ({raw!r}).")
 
