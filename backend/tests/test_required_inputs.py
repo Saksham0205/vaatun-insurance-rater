@@ -45,3 +45,24 @@ def test_reliance_satp_rates_without_fuel():
                  tp_premium=Decimal("2519"))
     decision = rate_policy(policy)
     assert not any("Fuel" in issue for issue in decision.tp.issues), decision.tp.issues
+
+
+def test_show_all_never_offers_another_insurers_fields():
+    from pathlib import Path
+
+    from app.rating_engine.document_pipeline import document_to_decision
+    from app.rating_engine.review import optional_inputs
+
+    samples = Path(__file__).resolve().parents[2] / "sample-policies"
+    foreign = {
+        "hdfc": {"territory", "vehicle_segment", "body_type", "rto_code"},
+        "reliance": {"territory", "vehicle_segment", "zone", "body_type"},
+        "go-digit": {"territory", "vehicle_segment", "zone", "body_type"},
+        "tata-aig": {"zone", "body_type"},
+    }
+    for name, banned in foreign.items():
+        pdf = next(samples.glob(f"pvt-car-*{name}*.pdf"))
+        shown = set(optional_inputs(document_to_decision(pdf).policy_input))
+        assert not shown & banned, (pdf.name, shown & banned)
+    hdfc = document_to_decision(next(samples.glob("pvt-car-*hdfc*.pdf"))).policy_input
+    assert "zone" in optional_inputs(hdfc)

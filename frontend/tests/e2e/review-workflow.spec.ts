@@ -122,18 +122,22 @@ test('review rating inputs, recalculate, reset and re-run on a real HDFC policy'
     await expect(page.getByTestId('recalculate')).toBeDisabled();
     await expect(page.getByText('Assessment incomplete')).toBeVisible();
 
-    // Show-all toggle reveals inputs other rate cards use.
-    await expect(field(page, 'Tata AIG territory')).toHaveCount(0);
+    // Show-all reveals HDFC's own optional inputs, never another insurer's fields.
+    await expect(field(page, 'HDFC zone')).toHaveCount(0);
     await review(page).getByRole('button', { name: 'Show all inputs' }).click();
-    await expect(field(page, 'Tata AIG territory')).toBeVisible();
+    await expect(field(page, 'HDFC zone')).toBeVisible();
+    await expect(field(page, 'HDFC zone')).toContainText('Not on PDF');
+    await expect(field(page, 'Tata AIG territory')).toHaveCount(0);
+    await expect(field(page, 'Tata AIG vehicle segment')).toHaveCount(0);
+    await expect(field(page, 'Two-wheeler body type')).toHaveCount(0);
+    await expect(field(page, 'Engine capacity')).toHaveCount(0);
     await review(page).getByRole('button', { name: 'Show rate-card inputs only' }).click();
 
     // Server-side validation error is shown in the panel.
-    await review(page).getByRole('button', { name: 'Show all inputs' }).click();
-    await field(page, 'Engine capacity').locator('input').fill('abc');
+    await field(page, 'OD premium').locator('input').fill('abc');
     await page.getByTestId('recalculate').click();
-    await expect(review(page).getByRole('alert')).toContainText('whole number');
-    await field(page, 'Engine capacity').locator('input').fill('');
+    await expect(review(page).getByRole('alert')).toContainText('must be an amount');
+    await field(page, 'OD premium').locator('input').fill('');
 
     // Supply fuel -> commission computed from the HDFC grid: 8053 x 15% = 1207.95.
     await field(page, 'Fuel').locator('select').selectOption('Diesel');

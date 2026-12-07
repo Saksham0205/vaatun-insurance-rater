@@ -21,6 +21,13 @@ type FieldSpec = {
 type Options = { fields: FieldSpec[]; required_by_insurer: Record<string, string[]> };
 type Input = { value: any; source: 'document' | 'operator' | null };
 
+// Inputs that exist on only one insurer's rate card.
+const INSURER_ONLY: Record<string, string> = {
+  zone: 'hdfc-ergo',
+  territory: 'tata-aig',
+  vehicle_segment: 'tata-aig',
+};
+
 let cachedOptions: Promise<Options> | null = null;
 function loadOptions(): Promise<Options> {
   cachedOptions ??= apiFetch('/api/v1/review/options').then(async r => {
@@ -67,6 +74,20 @@ export function RatingReview({
     () => policyRequired ?? options?.required_by_insurer[insurer] ?? [],
     [policyRequired, options, insurer],
   );
+  // "Show all inputs" adds only what this insurer's card can use for this vehicle, never
+  // another insurer's fields. Older analyses without that list drop other insurers' fields here.
+  const optional: string[] = useMemo(() => {
+    if (result?.optional_inputs) return result.optional_inputs;
+    const twoWheeler = String(inputs.vehicle_class?.value || '').toLowerCase() === 'two-wheeler';
+    return (options?.fields || [])
+      .map(f => f.name)
+      .filter(name => {
+        const owner = INSURER_ONLY[name];
+        if (owner && owner !== insurer) return false;
+        if (name === 'body_type' && !twoWheeler) return false;
+        return !required.includes(name);
+      });
+  }, [result, inputs, options, insurer, required]);
   const fields = useMemo(() => {
     if (!options) return [];
     const ordered = [...options.fields].sort((a, b) => {
@@ -74,8 +95,9 @@ export function RatingReview({
         rb = required.indexOf(b.name);
       return (ra < 0 ? 99 : ra) - (rb < 0 ? 99 : rb);
     });
-    return showAll ? ordered : ordered.filter(f => required.includes(f.name));
-  }, [options, required, showAll]);
+    const shown = showAll ? [...required, ...optional] : required;
+    return ordered.filter(f => shown.includes(f.name));
+  }, [options, required, optional, showAll]);
 
   if (!result?.policy_input) {
     return (
@@ -143,12 +165,14 @@ export function RatingReview({
                       {isRequired && <span className="text-amber-600"> *</span>}
                     </span>
                     <span
-                      className={`max-w-[55%] truncate rounded-full px-2 py-0.5 text-[12px] font-semibold ${current.source === 'operator' ? 'bg-accent-soft text-accent' : missing ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700'}`}
+                      className={`max-w-[55%] truncate rounded-full px-2 py-0.5 text-[12px] font-semibold ${current.source === 'operator' ? 'bg-accent-soft text-accent' : missing ? (isRequired ? 'bg-amber-50 text-amber-700' : 'bg-canvas text-muted') : 'bg-emerald-50 text-emerald-700'}`}
                     >
                       {current.source === 'operator'
                         ? 'Reviewer'
                         : missing
-                          ? 'Missing'
+                          ? isRequired
+                            ? 'Missing'
+                            : 'Not on PDF'
                           : `PDF: ${String(current.value)}`}
                     </span>
                   </span>

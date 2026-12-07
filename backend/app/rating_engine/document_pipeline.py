@@ -770,6 +770,7 @@ def result_dict(result: DocumentDecision) -> dict[str, Any]:
         "rating_inputs": review.rating_inputs(result.policy_input),
         # Only the inputs this policy's grid selects on (car vs two-wheeler, product).
         "required_inputs": review.required_inputs(result.policy_input),
+        "optional_inputs": review.optional_inputs(result.policy_input),
         "overrides": {},
         "rating_trace": result.decision.trace,
         "totals": review.totals(result.decision),

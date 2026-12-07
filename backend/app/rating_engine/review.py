@@ -118,6 +118,37 @@ def required_inputs(policy: PolicyInput) -> list[str]:
     return ([] if policy.vehicle_class else ["vehicle_class"]) + _grid_inputs(insurer, product, policy)
 
 
+# Inputs a card can use besides its grid selectors: HDFC's zone stands in for the
+# state, HDFC treats new business as NCB, Tata's territory stands in for the state.
+_ALTERNATES = {"hdfc-ergo": ["zone", "business_type"], "tata-aig": ["territory"]}
+
+
+def optional_inputs(policy: PolicyInput) -> list[str]:
+    """Other inputs this insurer's card can use for this kind of vehicle ("Show all inputs").
+
+    Lets a reviewer correct any value the card reads (for any of its products, in
+    case the policy type itself was misread), but never offers another insurer's
+    fields: an HDFC policy is not shown Tata AIG territory or segment.
+    """
+    from .classification import CAR_PRODUCTS
+    from .identification import identify_from_policy
+
+    insurer, _ = identify_from_policy(policy)
+    required = required_inputs(policy)
+    if insurer is None:
+        return [name for name in ("vehicle_class", "policy_type") if name not in required]
+    two_wheeler = (policy.vehicle_class or "").casefold() == "two-wheeler"
+    products = TW_PRODUCTS if two_wheeler else CAR_PRODUCTS
+    # Every product of this vehicle class, and a motorcycle as well as a scooter.
+    probe = dataclasses.replace(policy, body_type="Motorcycle")
+    usable = ["vehicle_class", "policy_type"]
+    for product in products:
+        usable += _grid_inputs(insurer, product, probe)
+    if not two_wheeler:
+        usable += _ALTERNATES.get(insurer, [])
+    return [name for name in FIELDS if name in usable and name not in required]
+
+
 # Evidence keys the adapters check for each overridable field.
 _EVIDENCE_KEYS = {"geography": ["geography", "state"], "policy_type": ["policy_type", "cover"]}
 
@@ -259,6 +290,7 @@ def rerate(result: dict[str, Any], raw_overrides: dict[str, Any],
     updated["overrides"] = overrides
     updated["rating_inputs"] = rating_inputs(policy)
     updated["required_inputs"] = required_inputs(policy)
+    updated["optional_inputs"] = optional_inputs(policy)
     updated["rating_trace"] = decision.trace
     updated["totals"] = totals(decision)
     updated["decisions"] = {"overall": decision.status.value,
